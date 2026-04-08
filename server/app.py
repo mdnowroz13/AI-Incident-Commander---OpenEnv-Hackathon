@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from typing import Optional
 
@@ -38,6 +39,34 @@ class ActionRequest(BaseModel):
     target_service: Optional[str] = None
 
 # ── Routes ───────────────────────────────────────────────────────────────────
+
+@app.get("/", response_class=HTMLResponse)
+@app.get("/web", response_class=HTMLResponse)
+def root():
+    """Beautiful homepage for human judges visiting the Space url."""
+    return """
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>AI Incident Commander</title>
+        <style>
+            body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #0d1117; color: #c9d1d9; text-align: center; padding-top: 100px; margin: 0; }
+            h1 { color: #58a6ff; font-size: 2.5em; }
+            .status { margin-top: 20px; font-size: 1.2em; padding: 15px; border-radius: 8px; background-color: #161b22; display: inline-block; border: 1px solid #30363d; }
+            .btn { display: inline-block; margin-top: 30px; padding: 12px 24px; background-color: #238636; color: white; text-decoration: none; font-weight: bold; border-radius: 6px; font-size: 1.1em; }
+            .btn:hover { background-color: #2ea043; }
+        </style>
+    </head>
+    <body>
+        <h1>🚨 AI Incident Commander</h1>
+        <div class="status">
+            Environment Status: <strong style="color: #3fb950;">🟢 ONLINE</strong>
+        </div>
+        <p style="margin-top: 20px; color: #8b949e; font-size: 1.1em;">Ready for automated RL agent testing over HTTP API.</p>
+        <a href="/docs" class="btn">View API Documentation 📚</a>
+    </body>
+    </html>
+    """
 
 @app.post("/reset")
 def reset_env(task_name: str = "easy", seed: Optional[int] = None):

@@ -1,3 +1,14 @@
+---
+title: "Incident Commander"
+emoji: "🚨"
+colorFrom: "blue"
+colorTo: "indigo"
+sdk: "docker"
+pinned: false
+app_port: 7860
+base_path: /
+---
+
 # 🚨 AI Incident Commander — OpenEnv Environment
 
 > Train AI agents to respond to real production server outages like an SRE.
