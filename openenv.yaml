@@ -1,0 +1,69 @@
+name: incident-commander-env
+version: "1.0.0"
+description: >
+  AI Incident Commander — Train AI agents to respond to real production outages.
+  The agent reads server logs and system status, investigates services, diagnoses
+  root causes, and responds with mitigation plans like a seasoned SRE.
+  Multi-step environment with dense reward signals.
+author: Mahammad Nowroz
+tags:
+  - openenv
+  - incident-response
+  - sre
+  - devops
+  - production
+
+tasks:
+  - name: service_identification
+    difficulty: easy
+    description: "Identify which single service crashed from production logs"
+    max_steps: 3
+
+  - name: root_cause_analysis
+    difficulty: medium
+    description: "Find the root cause of a cascading multi-service failure"
+    max_steps: 5
+
+  - name: full_incident_response
+    difficulty: hard
+    description: >
+      Complete P0 incident response: identify root cause, list all affected
+      services, provide mitigation steps, and write a customer status update
+    max_steps: 7
+
+action_space:
+  type: object
+  fields:
+    action_type:
+      type: string
+      enum: ["investigate", "diagnose", "respond"]
+      description: "Type of action the agent takes"
+    message:
+      type: string
+      description: "Agent's analysis text (for diagnose/respond actions)"
+    target_service:
+      type: string
+      description: "Service to inspect (for investigate action)"
+
+observation_space:
+  type: object
+  fields:
+    echoed_message:
+      type: string
+      description: "Incident prompt, investigation results, or grading feedback"
+    system_status:
+      type: object
+      description: "Per-service health status map"
+    task_name:
+      type: string
+      description: "Active task identifier"
+    available_actions:
+      type: array
+      description: "Actions the agent can take in this state"
+    services_investigated:
+      type: array
+      description: "Services the agent has already inspected"
+
+server:
+  port: 7860
+  health_check: /health

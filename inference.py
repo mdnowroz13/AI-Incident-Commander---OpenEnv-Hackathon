@@ -1,0 +1,244 @@
+"""
+inference.py — Baseline inference script for AI Incident Commander.
+
+Runs an LLM agent against all 3 tasks and produces reproducible scores.
+Uses the mandatory [START] / [STEP] / [END] plain-text log format.
+
+Environment Variables:
+    API_BASE_URL   The API endpoint for the LLM.
+    MODEL_NAME     The model identifier to use for inference.
+    HF_TOKEN       Your Hugging Face / API key.
+"""
+
+import asyncio
+import os
+import textwrap
+from typing import List, Optional
+
+import httpx
+from openai import OpenAI
+
+# ── Configuration ────────────────────────────────────────────────────────────
+API_BASE_URL = os.getenv("API_BASE_URL", "https://router.huggingface.co/v1")
+MODEL_NAME   = os.getenv("MODEL_NAME", "Qwen/Qwen2.5-72B-Instruct")
+HF_TOKEN     = os.getenv("HF_TOKEN")
+ENV_URL      = os.getenv("ENV_URL", "http://localhost:7860")
+
+BENCHMARK    = "incident-commander-env"
+TASK_LIST    = ["easy", "medium", "hard"]
+MAX_STEPS    = 8
+TEMPERATURE  = 0.2
+MAX_TOKENS   = 800
+
+
+# ── Mandatory log helpers (plain-text format) ────────────────────────────────
+
+def log_start(task: str, env: str, model: str) -> None:
+    print(f"[START] task={task} env={env} model={model}", flush=True)
+
+
+def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]) -> None:
+    error_val = error if error else "null"
+    done_val = str(done).lower()
+    # Truncate action for readability
+    action_short = action.replace("\n", " ")[:120]
+    print(
+        f"[STEP] step={step} action={action_short} reward={reward:.2f} done={done_val} error={error_val}",
+        flush=True,
+    )
+
+
+def log_end(success: bool, steps: int, score: float, rewards: List[float]) -> None:
+    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
+    print(
+        f"[END] success={str(success).lower()} steps={steps} score={score:.2f} rewards={rewards_str}",
+        flush=True,
+    )
+
+
+# ── System prompts ───────────────────────────────────────────────────────────
+
+SYSTEM_PROMPT = textwrap.dedent("""
+You are an expert Site Reliability Engineer (SRE) and Incident Commander.
+You are interacting with an incident response environment step by step.
+
+At each step, you MUST respond with EXACTLY one of these action formats:
+
+FORMAT 1 — Investigate a service:
+ACTION: investigate
+TARGET: <service-name>
+
+FORMAT 2 — Submit your root cause diagnosis:
+ACTION: diagnose
+RESPONSE: <your detailed analysis>
+
+FORMAT 3 — Submit mitigation and status update (hard task only, after diagnosis):
+ACTION: respond
+RESPONSE: <your mitigation steps and customer status update>
+
+Rules:
+- You can investigate services to get more diagnostic info before diagnosing.
+- For easy/medium tasks: investigate then diagnose.
+- For hard tasks: investigate, diagnose, then respond with mitigation + status.
+- Be precise and technical. Name specific services, errors, and causes.
+- Always output EXACTLY one action per turn.
+""").strip()
+
+
+# ── Parse LLM output into action ────────────────────────────────────────────
+
+def parse_action(text: str) -> dict:
+    """Parse LLM response into an action dict for the environment."""
+    lines = text.strip().split("\n")
+    action_type = None
+    target = None
+    message_lines = []
+    in_response = False
+
+    for line in lines:
+        stripped = line.strip()
+        upper = stripped.upper()
+
+        if upper.startswith("ACTION:"):
+            action_type = stripped.split(":", 1)[1].strip().lower()
+            in_response = False
+        elif upper.startswith("TARGET:"):
+            target = stripped.split(":", 1)[1].strip()
+        elif upper.startswith("RESPONSE:"):
+            msg = stripped.split(":", 1)[1].strip()
+            message_lines.append(msg)
+            in_response = True
+        elif in_response:
+            message_lines.append(stripped)
+
+    # Fallback: if no action parsed, treat entire text as diagnosis
+    if not action_type:
+        action_type = "diagnose"
+        message_lines = [text.strip()]
+
+    return {
+        "action_type": action_type,
+        "message": "\n".join(message_lines),
+        "target_service": target,
+    }
+
+
+# ── LLM call ────────────────────────────────────────────────────────────────
+
+def get_model_response(client: OpenAI, conversation: list) -> str:
+    """Call the LLM with the full conversation history."""
+    try:
+        response = client.chat.completions.create(
+            model=MODEL_NAME,
+            messages=conversation,
+            max_tokens=MAX_TOKENS,
+            temperature=TEMPERATURE,
+            stream=False,
+        )
+        return (response.choices[0].message.content or "").strip()
+    except Exception as exc:
+        print(f"[DEBUG] Model request failed: {exc}", flush=True)
+        return "ACTION: diagnose\nRESPONSE: Unable to determine root cause due to API error."
+
+
+# ── Run one task ─────────────────────────────────────────────────────────────
+
+async def run_task(client: OpenAI, http: httpx.AsyncClient, task_name: str) -> float:
+    """Run a single task and return the final score."""
+
+    rewards: List[float] = []
+    steps_taken = 0
+    score = 0.0
+    success = False
+
+    log_start(task=task_name, env=BENCHMARK, model=MODEL_NAME)
+
+    try:
+        # ── Reset ──
+        reset_resp = await http.post(f"{ENV_URL}/reset", params={"task_name": task_name})
+        reset_resp.raise_for_status()
+        result = reset_resp.json()
+        obs = result.get("observation", result)
+        is_done = result.get("done", False)
+
+        # Build conversation
+        conversation = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": obs["echoed_message"]},
+        ]
+
+        # ── Step loop ──
+        for step in range(1, MAX_STEPS + 1):
+            if is_done:
+                break
+
+            # Get LLM decision
+            llm_output = get_model_response(client, conversation)
+            action = parse_action(llm_output)
+
+            # Send action to environment
+            step_resp = await http.post(f"{ENV_URL}/step", json=action)
+            step_resp.raise_for_status()
+            result = step_resp.json()
+            obs = result.get("observation", result)
+
+            reward = result.get("reward") or 0.0
+            is_done = result.get("done", False)
+            error = None
+
+            rewards.append(reward)
+            steps_taken = step
+
+            # Build action string for logging
+            if action["action_type"] == "investigate":
+                action_str = f"investigate({action.get('target_service', '?')})"
+            else:
+                action_str = f"{action['action_type']}('{action['message'][:60]}...')"
+
+            log_step(step=step, action=action_str, reward=reward, done=is_done, error=error)
+
+            # Add to conversation for multi-turn context
+            conversation.append({"role": "assistant", "content": llm_output})
+            conversation.append({"role": "user", "content": obs["echoed_message"]})
+
+            if is_done:
+                break
+
+        # Score = sum of rewards, already capped at 1.0 by graders
+        score = sum(rewards)
+        score = min(max(score, 0.0), 1.0)
+        success = score >= 0.5
+
+    finally:
+        log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
+
+    return score
+
+
+# ── Main ─────────────────────────────────────────────────────────────────────
+
+async def main() -> None:
+    client = OpenAI(base_url=API_BASE_URL, api_key=HF_TOKEN)
+
+    print(f"[DEBUG] Model   : {MODEL_NAME}", flush=True)
+    print(f"[DEBUG] Env URL : {ENV_URL}", flush=True)
+    print(f"[DEBUG] Tasks   : {TASK_LIST}", flush=True)
+
+    task_scores = {}
+
+    async with httpx.AsyncClient(timeout=120.0) as http:
+        for task_name in TASK_LIST:
+            print(f"\n[DEBUG] ── Running task: {task_name} ──", flush=True)
+            task_score = await run_task(client, http, task_name)
+            task_scores[task_name] = task_score
+            print(f"[DEBUG] Task '{task_name}' score: {task_score:.2f}", flush=True)
+
+    final_score = sum(task_scores.values()) / len(task_scores)
+    print(f"\n[DEBUG] ── FINAL RESULTS ──", flush=True)
+    for task, s in task_scores.items():
+        print(f"[DEBUG]   {task:<8}: {s:.2f}", flush=True)
+    print(f"[DEBUG]   AVERAGE : {final_score:.2f}", flush=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

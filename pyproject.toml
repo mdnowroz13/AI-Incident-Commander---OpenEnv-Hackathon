@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "incident-commander-env"
+version = "1.0.0"
+description = "AI Incident Commander — OpenEnv environment for training AI agents on incident response"
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [
+    { name = "Mahammad Nowroz" },
+]
+
+dependencies = [
+    "openenv-core>=0.2.3",
+    "fastapi>=0.110.0",
+    "uvicorn>=0.27.0",
+    "pydantic>=2.5.0",
+    "openai>=1.12.0",
+    "httpx>=0.26.0",
+    "python-dotenv>=1.0.0",
+]
+
+[project.scripts]
+server = "server.app:main"
+
+[project.optional-dependencies]
+dev = ["pytest", "httpx"]
