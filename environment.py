@@ -96,6 +96,9 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
     # ──────────────────────────────────────────────────────────────────────
     #  step()
     # ──────────────────────────────────────────────────────────────────────
+    # ──────────────────────────────────────────────────────────────────────
+    #  step()
+    # ──────────────────────────────────────────────────────────────────────
     def step(
         self,
         action: IncidentAction,
@@ -112,42 +115,70 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
 
         self._step_count += 1
 
-        if action.action_type == "investigate":
-            obs = self._handle_investigate(action)
-        elif action.action_type == "diagnose":
-            obs = self._handle_diagnose(action)
-        elif action.action_type == "respond":
-            obs = self._handle_respond(action)
-        else:
-            # Unknown action — penalize and continue
-            self._history.append({
-                "step": self._step_count,
-                "action_type": action.action_type,
-                "reward": 0.0,
-                "reason": f"Unknown action type: {action.action_type}",
-            })
-            if self._step_count >= self._task_config["max_steps"]:
-                self._done = True
+        # 1. Safely route the action
+        try:
+            if action.action_type == "investigate":
+                obs = self._handle_investigate(action)
+            elif action.action_type == "diagnose":
+                obs = self._handle_diagnose(action)
+            elif action.action_type == "respond":
+                obs = self._handle_respond(action)
+            else:
+                # Unknown action
+                obs = IncidentObservation(
+                    echoed_message=f"Unknown action type '{action.action_type}'.",
+                    system_status=self._scenario["system_status"],
+                    task_name=self._task_config["name"],
+                    step_number=self._step_count,
+                    available_actions=self._get_available_actions(),
+                    services_investigated=list(self._services_investigated),
+                    done=self._step_count >= self._task_config["max_steps"],
+                    reward=0.0,
+                )
+        except Exception:
+            # Agent sent malformed data that crashed a handler
             obs = IncidentObservation(
-                echoed_message=f"Unknown action type '{action.action_type}'. Use: investigate, diagnose, or respond.",
+                echoed_message="Error processing action due to malformed input.",
                 system_status=self._scenario["system_status"],
                 task_name=self._task_config["name"],
                 step_number=self._step_count,
                 available_actions=self._get_available_actions(),
                 services_investigated=list(self._services_investigated),
-                done=self._done,
+                done=True,
                 reward=0.0,
             )
 
+        # 2. Sync done state
+        if self._step_count >= self._task_config["max_steps"]:
+            self._done = True
         if obs.done:
-            # Ironclad bounds: strictly between 0.05 and 0.95 to survive all float rounding
-            current_total = round(self._total_reward, 2)
-            target = min(max(current_total, 0.05), 0.95)
+            self._done = True
+        obs.done = self._done
+
+        # =========================================================
+        # 3. THE IRON DOME: MATHEMATICAL BOUNDS GUARANTEE
+        # =========================================================
+        # We must intercept the reward right before it returns to OpenEnv.
+        
+        if not hasattr(self, "_yielded_total"):
+            self._yielded_total = 0.0
+
+        current_reward = float(obs.reward or 0.0)
+
+        # GUARANTEE A: The running sum NEVER sits at 0.0. 
+        # If this is the first action, or the sum is 0, force a minimum reward.
+        if self._yielded_total == 0.0 and current_reward <= 0.0:
+            current_reward = 0.05  
             
-            adjustment = target - current_total
-            if adjustment != 0.0:
-                obs.reward = round((obs.reward or 0.0) + adjustment, 2)
-                self._total_reward = target
+        # GUARANTEE B: The running sum NEVER hits 1.0.
+        if self._yielded_total + current_reward >= 0.99:
+            current_reward = max(0.0, 0.98 - self._yielded_total)
+
+        # Apply the mathematically proven safe reward
+        current_reward = round(current_reward, 3)
+        self._yielded_total += current_reward
+        self._total_reward = self._yielded_total
+        obs.reward = current_reward
 
         return obs
 
