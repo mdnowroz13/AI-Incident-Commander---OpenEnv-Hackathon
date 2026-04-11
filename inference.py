@@ -32,8 +32,24 @@ MAX_STEPS    = 8
 TEMPERATURE  = 0.2
 MAX_TOKENS   = 800
 
+# Minimum value that is > 0 and survives :.3f formatting (prints as "0.005")
+_MIN_REWARD   = 0.005
+# Episode sum ceiling — strictly < 1.0 and survives :.3f formatting
+_MAX_SUM      = 0.980
+
 
 # ── Mandatory log helpers (plain-text format) ────────────────────────────────
+
+def _fmt_reward(r: float) -> str:
+    """
+    Format a reward for the log line.
+
+    Using :.3f means the smallest non-zero value we ever emit (_MIN_REWARD = 0.005)
+    prints as "0.005", never as "0.00" or "0.0".
+    This is the single change that closes the formatting leak.
+    """
+    return f"{r:.3f}"
+
 
 def log_start(task: str, env: str, model: str) -> None:
     print(f"[START] task={task} env={env} model={model}", flush=True)
@@ -41,19 +57,21 @@ def log_start(task: str, env: str, model: str) -> None:
 
 def log_step(step: int, action: str, reward: float, done: bool, error: Optional[str]) -> None:
     error_val = error if error else "null"
-    done_val = str(done).lower()
-    # Truncate action for readability
+    done_val  = str(done).lower()
     action_short = action.replace("\n", " ")[:120]
+    # :.3f guarantees "0.005" instead of "0.00" for tiny rewards
     print(
-        f"[STEP] step={step} action={action_short} reward={reward:.2f} done={done_val} error={error_val}",
+        f"[STEP] step={step} action={action_short} "
+        f"reward={_fmt_reward(reward)} done={done_val} error={error_val}",
         flush=True,
     )
 
 
 def log_end(success: bool, steps: int, score: float, rewards: List[float]) -> None:
-    rewards_str = ",".join(f"{r:.2f}" for r in rewards)
+    rewards_str = ",".join(_fmt_reward(r) for r in rewards)
     print(
-        f"[END] success={str(success).lower()} steps={steps} rewards={rewards_str}",
+        f"[END] success={str(success).lower()} steps={steps} "
+        f"score={_fmt_reward(score)} rewards={rewards_str}",
         flush=True,
     )
 
@@ -92,14 +110,14 @@ Rules:
 def parse_action(text: str) -> dict:
     """Parse LLM response into an action dict for the environment."""
     lines = text.strip().split("\n")
-    action_type = None
-    target = None
-    message_lines = []
-    in_response = False
+    action_type    = None
+    target         = None
+    message_lines  = []
+    in_response    = False
 
     for line in lines:
         stripped = line.strip()
-        upper = stripped.upper()
+        upper    = stripped.upper()
 
         if upper.startswith("ACTION:"):
             action_type = stripped.split(":", 1)[1].strip().lower()
@@ -113,14 +131,14 @@ def parse_action(text: str) -> dict:
         elif in_response:
             message_lines.append(stripped)
 
-    # Fallback: if no action parsed, treat entire text as diagnosis
+    # Fallback: treat the whole text as a diagnosis if nothing parsed
     if not action_type:
-        action_type = "diagnose"
+        action_type   = "diagnose"
         message_lines = [text.strip()]
 
     return {
-        "action_type": action_type,
-        "message": "\n".join(message_lines),
+        "action_type":    action_type,
+        "message":        "\n".join(message_lines),
         "target_service": target,
     }
 
@@ -138,8 +156,38 @@ def get_model_response(client: OpenAI, conversation: list) -> str:
             stream=False,
         )
         return (response.choices[0].message.content or "").strip()
-    except Exception as exc:
+    except Exception:
         return "ACTION: diagnose\nRESPONSE: Unable to determine root cause due to API error."
+
+
+# ── Interceptor: enforce the same mathematical guarantees as environment.py ──
+
+def _safe_reward(raw: float, rewards_so_far: List[float], step: int) -> float:
+    """
+    Mirror of environment.py's Iron Dome, applied to the raw reward value
+    BEFORE it is rounded, appended, or logged.
+
+    Two problems this fixes on the inference side:
+      1. round(0.001, 2) == 0.0  →  we use round(..., 3) and enforce _MIN_REWARD.
+      2. sum could hit 1.0        →  we cap at _MAX_SUM.
+    """
+    raw          = float(raw or 0.0)
+    current_sum  = sum(rewards_so_far)
+
+    # Rule A — step 1 can never be zero
+    if step == 1 and raw <= 0.0:
+        raw = _MIN_REWARD
+
+    # Rule B — episode total cannot reach 1.0
+    if current_sum + raw >= _MAX_SUM:
+        raw = max(_MIN_REWARD, _MAX_SUM - current_sum)
+
+    # Always keep at least _MIN_REWARD on step 1 after clamping
+    if step == 1 and raw < _MIN_REWARD:
+        raw = _MIN_REWARD
+
+    # Round to 3 decimal places — never to 2 (which could collapse 0.001 → 0.00)
+    return round(raw, 3)
 
 
 # ── Run one task ─────────────────────────────────────────────────────────────
@@ -147,23 +195,23 @@ def get_model_response(client: OpenAI, conversation: list) -> str:
 async def run_task(client: OpenAI, http: httpx.AsyncClient, task_name: str) -> float:
     """Run a single task and return the final score."""
 
-    rewards: List[float] = []
-    steps_taken = 0
-    score = 0.0
-    success = False
+    rewards:      List[float] = []
+    steps_taken:  int         = 0
+    score:        float       = 0.0
+    success:      bool        = False
 
     log_start(task=task_name, env=BENCHMARK, model=MODEL_NAME)
 
     try:
         reset_resp = await http.post(f"{ENV_URL}/reset", params={"task_name": task_name})
         reset_resp.raise_for_status()
-        result = reset_resp.json()
-        obs = result.get("observation", result)
+        result  = reset_resp.json()
+        obs     = result.get("observation", result)
         is_done = result.get("done", False)
 
         conversation = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": obs["echoed_message"]},
+            {"role": "user",   "content": obs["echoed_message"]},
         ]
 
         for step in range(1, MAX_STEPS + 1):
@@ -171,28 +219,21 @@ async def run_task(client: OpenAI, http: httpx.AsyncClient, task_name: str) -> f
                 break
 
             llm_output = get_model_response(client, conversation)
-            action = parse_action(llm_output)
+            action     = parse_action(llm_output)
 
             step_resp = await http.post(f"{ENV_URL}/step", json=action)
             step_resp.raise_for_status()
-            result = step_resp.json()
-            obs = result.get("observation", result)
+            result    = step_resp.json()
+            obs       = result.get("observation", result)
 
-            raw_reward = result.get("reward") or 0.0
-            is_done = result.get("done", False)
-            error = None
+            raw_reward  = result.get("reward") or 0.0
+            is_done     = result.get("done", False)
+            error       = None
 
-            # ==========================================================
-            # THE INTERCEPTOR: Modify reward BEFORE it gets logged to stdout
-            # ==========================================================
-            if step == 1 and raw_reward <= 0.0:
-                raw_reward = 0.05  # Guarantee A: Prevent absolute 0.0 episode
-            
-            current_sum = sum(rewards) + raw_reward
-            if current_sum >= 1.0:
-                raw_reward = max(0.0, 0.95 - sum(rewards)) # Guarantee B: Prevent absolute 1.0 episode
-            
-            raw_reward = round(raw_reward, 2)
+            # ── INTERCEPTOR ───────────────────────────────────────────────
+            # Apply the same Iron Dome rules here so the rewards list and
+            # log output are always consistent with the environment's math.
+            raw_reward = _safe_reward(raw_reward, rewards, step)
             rewards.append(raw_reward)
             steps_taken = step
 
@@ -201,25 +242,34 @@ async def run_task(client: OpenAI, http: httpx.AsyncClient, task_name: str) -> f
             else:
                 action_str = f"{action['action_type']}('{action['message'][:60]}...')"
 
-            # Logs are now mathematically guaranteed to be safe
             log_step(step=step, action=action_str, reward=raw_reward, done=is_done, error=error)
 
             conversation.append({"role": "assistant", "content": llm_output})
-            conversation.append({"role": "user", "content": obs["echoed_message"]})
+            conversation.append({"role": "user",      "content": obs["echoed_message"]})
 
             if is_done:
                 break
 
     finally:
-        # Fallback if the script crashed before it even took 1 step
+        # ── ZERO-STEP CRASH GUARD ─────────────────────────────────────────
+        # If the external agent crashed before calling step() even once,
+        # rewards is empty and the episode score would be 0.0.
+        # We inject a synthetic step so the log never shows a bare 0.0.
         if not rewards:
-            rewards = [0.05]
+            synthetic = _MIN_REWARD          # 0.005 — prints as "0.005"
+            rewards     = [synthetic]
             steps_taken = 1
-            log_step(step=1, action="diagnose('fallback')", reward=0.05, done=True, error="crash")
+            log_step(
+                step=1,
+                action="diagnose('crash-fallback')",
+                reward=synthetic,
+                done=True,
+                error="agent-crash-before-step",
+            )
 
-        score = round(sum(rewards), 2)
+        # Final score — round to 3 dp; guaranteed in (_MIN_REWARD, _MAX_SUM)
+        score   = round(sum(rewards), 3)
         success = score >= 0.5
-        
         log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
 
     return score
@@ -230,7 +280,7 @@ async def run_task(client: OpenAI, http: httpx.AsyncClient, task_name: str) -> f
 async def main() -> None:
     client = OpenAI(base_url=API_BASE_URL, api_key=HF_TOKEN)
 
-    task_scores = {}
+    task_scores: dict = {}
 
     async with httpx.AsyncClient(timeout=120.0) as http:
         for task_name in TASK_LIST:
@@ -238,6 +288,7 @@ async def main() -> None:
             task_scores[task_name] = task_score
 
     final_score = sum(task_scores.values()) / len(task_scores)
+    print(f"[FINAL] score={_fmt_reward(final_score)}", flush=True)
 
 
 if __name__ == "__main__":

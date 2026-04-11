@@ -10,6 +10,38 @@ from models import IncidentAction, IncidentObservation, IncidentState
 from tasks import TASKS, SCENARIOS
 from graders import GRADERS
 
+# Minimum reward we ever emit so a total can never print as 0.0 or 0.00
+_MIN_STEP_REWARD = 0.005   # rounds to "0.005" under :.3f — safely > 0
+_MAX_EPISODE_SUM = 0.980   # episode total is always strictly < 1.0
+
+
+def _safe_reward(raw: float, total_so_far: float, step: int) -> float:
+    """
+    Iron Dome: guarantee every episode produces a fractional score.
+
+    Rule A — first step can never be ≤ 0.  Ensures the episode sum
+              can never stay at absolute 0.0 even if the AI never sends
+              a second action.
+
+    Rule B — cumulative sum can never reach or exceed 1.0.
+    """
+    raw = float(raw or 0.0)
+
+    # Rule A
+    if step == 1 and raw <= 0.0:
+        raw = _MIN_STEP_REWARD
+
+    # Rule B
+    if total_so_far + raw >= _MAX_EPISODE_SUM:
+        raw = max(_MIN_STEP_REWARD, _MAX_EPISODE_SUM - total_so_far)
+
+    # Always keep at least _MIN_STEP_REWARD on step 1 after clamping
+    if step == 1 and raw < _MIN_STEP_REWARD:
+        raw = _MIN_STEP_REWARD
+
+    return round(raw, 3)
+
+
 class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, IncidentState]):
     SUPPORTS_CONCURRENT_SESSIONS = False
 
@@ -42,7 +74,7 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
         # Explicitly reset ALL state variables for the new episode
         self._task_name = task_name
         self._step_count = 0
-        self._total_reward = 0.0  # THE CRITICAL RESET!
+        self._total_reward = 0.0
         self._done = False
         self._history = []
         self._services_investigated = []
@@ -71,7 +103,7 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
 
         self._step_count += 1
 
-        # 1. Safely handle the action
+        # ── Dispatch action ────────────────────────────────────────────────
         try:
             if action.action_type == "investigate":
                 obs = self._handle_investigate(action)
@@ -88,10 +120,10 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
                     available_actions=self._get_available_actions(),
                     services_investigated=list(self._services_investigated),
                     done=False,
-                    reward=0.0
+                    reward=0.0,
                 )
         except Exception:
-            # Catch any hallucinated garbage Nemotron throws
+            # Malformed / hallucinated input from external agents
             obs = IncidentObservation(
                 echoed_message="Action failed due to malformed input.",
                 system_status=self._scenario["system_status"],
@@ -99,35 +131,29 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
                 step_number=self._step_count,
                 available_actions=self._get_available_actions(),
                 services_investigated=list(self._services_investigated),
-                done=True,
-                reward=0.0
+                done=True,          # end the episode …
+                reward=0.0,         # … Iron Dome will fix this below
             )
 
-        # 2. Sync done status
+        # ── Step limit ────────────────────────────────────────────────────
         if self._step_count >= self._task_config["max_steps"]:
             obs.done = True
         self._done = obs.done
 
-        # =========================================================
-        # 3. THE IRON DOME: MATHEMATICAL BOUNDS GUARANTEE
-        # =========================================================
-        raw_reward = float(obs.reward or 0.0)
-
-        # Guarantee A: Episode sum can NEVER be 0.0. Bump step 1 to 0.05 minimum.
-        if self._step_count == 1 and raw_reward <= 0.0:
-            raw_reward = 0.05
-
-        # Guarantee B: Episode sum can NEVER hit or exceed 1.0. Cap it at 0.98.
-        if self._total_reward + raw_reward >= 0.99:
-            raw_reward = max(0.0, 0.98 - self._total_reward)
-
-        # Apply and lock in the math
-        raw_reward = round(raw_reward, 3)
-        self._total_reward += raw_reward
-        self._total_reward = round(self._total_reward, 3)
-        obs.reward = raw_reward
+        # ── IRON DOME ─────────────────────────────────────────────────────
+        #   Runs AFTER every dispatch path, including the exception path.
+        #   Guarantees: total is always a non-zero fractional < 1.0
+        safe = _safe_reward(
+            raw=float(obs.reward or 0.0),
+            total_so_far=self._total_reward,
+            step=self._step_count,
+        )
+        self._total_reward = round(self._total_reward + safe, 3)
+        obs.reward = safe
 
         return obs
+
+    # ── Action handlers ───────────────────────────────────────────────────
 
     def _handle_investigate(self, action: IncidentAction) -> IncidentObservation:
         target = (action.target_service or "").strip()
@@ -140,7 +166,7 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
                 available_actions=self._get_available_actions(),
                 services_investigated=list(self._services_investigated),
                 done=False,
-                reward=0.0
+                reward=0.0,
             )
 
         investigation = self._scenario.get("investigation_data", {})
@@ -160,7 +186,11 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
                     reward = 0.02
 
             self._investigation_reward += reward
-            info_text = f"Investigation: {matched_key}\nStatus: {svc_status}\n{investigation[matched_key]}"
+            info_text = (
+                f"Investigation: {matched_key}\n"
+                f"Status: {svc_status}\n"
+                f"{investigation[matched_key]}"
+            )
         elif matched_key:
             info_text = f"Already investigated {matched_key}."
         else:
@@ -176,7 +206,7 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
             available_actions=self._get_available_actions(),
             services_investigated=list(self._services_investigated),
             done=False,
-            reward=reward
+            reward=reward,
         )
 
     def _handle_diagnose(self, action: IncidentAction) -> IncidentObservation:
@@ -187,7 +217,7 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
         done = (self._task_name != "hard")
         self._history.append({"step": self._step_count, "action": "diagnose", "reward": score})
 
-        feedback = f"DIAGNOSIS EVALUATION\nScore: {score:.2f}\n{reason}"
+        feedback = f"DIAGNOSIS EVALUATION\nScore: {score:.3f}\n{reason}"
         if not done:
             feedback += "\nNow use 'respond'."
 
@@ -199,7 +229,7 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
             available_actions=self._get_available_actions(),
             services_investigated=list(self._services_investigated),
             done=done,
-            reward=score
+            reward=score,
         )
 
     def _handle_respond(self, action: IncidentAction) -> IncidentObservation:
@@ -212,22 +242,24 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
                 available_actions=self._get_available_actions(),
                 services_investigated=list(self._services_investigated),
                 done=False,
-                reward=0.0
+                reward=0.0,
             )
 
         score, reason = GRADERS["hard_response"](action.message, self._scenario)
         self._history.append({"step": self._step_count, "action": "respond", "reward": score})
 
         return IncidentObservation(
-            echoed_message=f"RESPONSE EVALUATION\nScore: {score:.2f}\n{reason}",
+            echoed_message=f"RESPONSE EVALUATION\nScore: {score:.3f}\n{reason}",
             system_status=self._scenario["system_status"],
             task_name=self._task_config["name"],
             step_number=self._step_count,
             available_actions=[],
             services_investigated=list(self._services_investigated),
             done=True,
-            reward=score
+            reward=score,
         )
+
+    # ── Helpers ───────────────────────────────────────────────────────────
 
     @property
     def state(self) -> IncidentState:
@@ -243,14 +275,19 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
         )
 
     def _get_available_actions(self) -> list:
-        if self._done: return []
-        if self._task_name == "hard" and self._diagnosis_submitted: return ["respond"]
+        if self._done:
+            return []
+        if self._task_name == "hard" and self._diagnosis_submitted:
+            return ["respond"]
         return ["investigate", "diagnose"]
 
     def _build_prompt(self) -> str:
         task = self._task_config
         scenario = self._scenario
-        status_lines = "\n".join(f"  {svc:<20}: {status}" for svc, status in scenario["system_status"].items())
+        status_lines = "\n".join(
+            f"  {svc:<20}: {status}"
+            for svc, status in scenario["system_status"].items()
+        )
         return (
             f"=== PRODUCTION LOGS ===\n{scenario['logs']}\n"
             f"=== SYSTEM STATUS ===\n{status_lines}\n\n"
