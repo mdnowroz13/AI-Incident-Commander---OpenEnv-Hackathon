@@ -72,7 +72,7 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
         # Reset state
         self._task_name = task_name
         self._step_count = 0
-        self._total_reward = 0.0
+        self._total_reward = 0.01
         self._done = False
         self._history = []
         self._services_investigated = []

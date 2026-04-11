@@ -1,25 +1,15 @@
 """
 Graders for AI Incident Commander.
-
-Grader functions:
-  - easy_diagnosis:   score 0.0–0.85 — identify crashed service
-  - medium_diagnosis: score 0.0–0.85 — root cause service + reason
-  - hard_diagnosis:   score 0.0–0.45 — root cause + affected services
-  - hard_response:    score 0.0–0.40 — mitigation steps + status update
-
-Investigation rewards (0.0–0.15) are handled in environment.py.
 Total max per episode: 0.15 + grader max = 1.0
 """
 
 from typing import List, Tuple
-
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  Helpers
 # ──────────────────────────────────────────────────────────────────────────────
 
 def _find_all_positions(text: str, sub: str) -> List[int]:
-    """Find all start positions of `sub` in `text`."""
     positions = []
     start = 0
     while True:
@@ -30,14 +20,12 @@ def _find_all_positions(text: str, sub: str) -> List[int]:
         start = idx + 1
     return positions
 
-
 def _mentions_as_cause(service_name: str, response: str) -> bool:
-    """
-    Check if a service is mentioned as a root cause (not negated).
-    Returns True if the service name appears and is NOT near negation words.
-    """
+    if not response or not isinstance(response, str):
+        return False
+        
     r = response.lower()
-    svc = service_name.lower()
+    svc = str(service_name).lower()
 
     if svc not in r:
         return False
@@ -50,162 +38,139 @@ def _mentions_as_cause(service_name: str, response: str) -> bool:
     ]
 
     for pos in _find_all_positions(r, svc):
-        # Window around the mention
         window_start = max(0, pos - 50)
         window_end = min(len(r), pos + len(svc) + 50)
         window = r[window_start:window_end]
 
-        # If no negation found near this mention, it's a positive mention
         if not any(neg in window for neg in negations):
             return True
 
     return False
 
+def clamp_score(score: float) -> float:
+    """Mathematically guarantees the score is strictly within (0, 1)"""
+    return round(max(0.01, min(0.99, float(score))), 3)
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  Easy — identify crashed service (max 0.85)
+#  Easy
 # ──────────────────────────────────────────────────────────────────────────────
 
 def grade_easy_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
-    """
-    Full credit  (0.85) → exact service name mentioned as cause
-    Partial      (0.40) → correct domain keyword but not exact name
-    No credit    (0.00) → wrong or missing
-    """
-    correct = scenario["root_cause_service"]
-    r = response.lower()
+    try:
+        if not response or not isinstance(response, str):
+            response = ""
+            
+        correct = str(scenario.get("root_cause_service", ""))
+        r = response.lower()
 
-    if _mentions_as_cause(correct, response):
-        return 0.84, f"✅ Correct! Identified '{correct}' as the crashed service."
+        if _mentions_as_cause(correct, response):
+            return clamp_score(0.84), f"✅ Correct! Identified '{correct}'."
 
-    # Partial: right domain (e.g. "user" for "user-service")
-    domain = correct.split("-")[0]
-    if domain in r and ("service" in r or "svc" in r):
-        return 0.40, (
-            f"⚠️ Partially correct — identified domain '{domain}' "
-            f"but didn't use exact name '{correct}'."
-        )
+        domain = correct.split("-")[0] if "-" in correct else correct
+        if domain and domain in r and ("service" in r or "svc" in r):
+            return clamp_score(0.40), "⚠️ Partially correct."
 
-    return 0.01, f"❌ Incorrect. The crashed service was '{correct}'."
-
+        return clamp_score(0.01), "❌ Incorrect."
+    except Exception as e:
+        return clamp_score(0.01), f"Grader fallback triggered."
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  Medium — root cause service + reason (max 0.85)
+#  Medium
 # ──────────────────────────────────────────────────────────────────────────────
 
 def grade_medium_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
-    """
-    0.45 → root cause service identified correctly
-    0.40 → root cause reason (keyword match)
-    Max: 0.85
-    """
-    score = 0.01
-    parts = []
-    r = response.lower()
+    try:
+        if not response or not isinstance(response, str):
+            response = ""
+            
+        score = 0.01
+        parts = []
+        r = response.lower()
 
-    root_svc = scenario["root_cause_service"]
-    keywords = scenario["root_cause_keywords"]
+        root_svc = str(scenario.get("root_cause_service", ""))
+        keywords = scenario.get("root_cause_keywords", [])
 
-    # Root cause service
-    if _mentions_as_cause(root_svc, response):
-        score += 0.44
-        parts.append(f"✅ Root cause service: '{root_svc}'")
-    else:
-        parts.append(f"❌ Root cause service missing (expected '{root_svc}')")
+        if _mentions_as_cause(root_svc, response):
+            score += 0.44
+            parts.append(f"✅ Root cause service: '{root_svc}'")
+        else:
+            parts.append("❌ Root cause service missing")
 
-    # Root cause reason
-    matched_kw = [kw for kw in keywords if kw in r]
-    if matched_kw:
-        score += 0.39
-        parts.append(f"✅ Reason identified: '{matched_kw[0]}'")
-    else:
-        parts.append(f"❌ Reason missing (expected one of: {keywords})")
+        matched_kw = [kw for kw in keywords if str(kw).lower() in r]
+        if matched_kw:
+            score += 0.39
+            parts.append(f"✅ Reason identified: '{matched_kw[0]}'")
+        else:
+            parts.append("❌ Reason missing")
 
-    return round(score, 2), " | ".join(parts)
-
+        return clamp_score(score), " | ".join(parts)
+    except Exception as e:
+        return clamp_score(0.01), "Grader fallback triggered."
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  Hard diagnosis — root cause + affected services (max 0.45)
+#  Hard Diagnosis
 # ──────────────────────────────────────────────────────────────────────────────
 
 def grade_hard_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
-    """
-    0.25 → root cause service identified
-    0.20 → affected services (proportional: found/total × 0.20)
-    Max: 0.45
-    """
-    score = 0.01
-    parts = []
-    r = response.lower()
+    try:
+        if not response or not isinstance(response, str):
+            response = ""
+            
+        score = 0.01
+        parts = []
+        r = response.lower()
 
-    # Root cause
-    root_svc = scenario["root_cause_service"]
-    if _mentions_as_cause(root_svc, response):
-        score += 0.24
-        parts.append(f"✅ Root cause: '{root_svc}'")
-    else:
-        parts.append(f"❌ Root cause missing: '{root_svc}'")
+        root_svc = str(scenario.get("root_cause_service", ""))
+        if _mentions_as_cause(root_svc, response):
+            score += 0.24
+            parts.append(f"✅ Root cause: '{root_svc}'")
+        else:
+            parts.append("❌ Root cause missing")
 
-    # Affected services
-    affected = scenario["affected_services"]
-    found = [svc for svc in affected if svc.lower() in r]
-    
-    svc_score = 0.0
-    if len(affected) > 0:
-        svc_score = round((len(found) / len(affected)) * 0.19, 3)
+        affected = scenario.get("affected_services", [])
+        found = [svc for svc in affected if str(svc).lower() in r]
         
-    score += svc_score
-    parts.append(
-        f"{'✅' if len(found) == len(affected) and len(affected) > 0 else '⚠️'} "
-        f"Affected: {len(found)}/{len(affected)} "
-        f"({', '.join(found) if found else 'none'})"
-    )
+        svc_score = 0.0
+        if len(affected) > 0:
+            svc_score = (len(found) / len(affected)) * 0.19
+            
+        score += svc_score
+        parts.append(f"Affected: {len(found)}/{len(affected)}")
 
-    return round(min(score, 0.44), 2), " | ".join(parts)
-
+        return clamp_score(min(score, 0.44)), " | ".join(parts)
+    except Exception as e:
+        return clamp_score(0.01), "Grader fallback triggered."
 
 # ──────────────────────────────────────────────────────────────────────────────
-#  Hard response — mitigation + status update (max 0.40)
+#  Hard Response
 # ──────────────────────────────────────────────────────────────────────────────
 
 def grade_hard_response(response: str, scenario: dict) -> Tuple[float, str]:
-    """
-    0.20 → mitigation steps (≥3 action keywords)
-    0.20 → customer status update (≥4 status keywords)
-    Max: 0.40
-    """
-    score = 0.01
-    parts = []
-    r = response.lower()
+    try:
+        if not response or not isinstance(response, str):
+            response = ""
+            
+        score = 0.01
+        parts = []
+        r = response.lower()
 
-    # Mitigation
-    mit_kws = scenario["mitigation_keywords"]
-    found_mit = [kw for kw in mit_kws if kw in r]
-    if len(found_mit) >= 3:
-        score += 0.19
-        parts.append(f"✅ Mitigation steps present ({len(found_mit)} keywords)")
-    elif len(found_mit) >= 1:
-        partial = round((len(found_mit) / 3) * 0.19, 3)
-        score += partial
-        parts.append(f"⚠️ Partial mitigation ({len(found_mit)}/3 keywords)")
-    else:
-        parts.append("❌ No mitigation steps found")
+        mit_kws = scenario.get("mitigation_keywords", [])
+        found_mit = [kw for kw in mit_kws if str(kw).lower() in r]
+        if len(found_mit) >= 3:
+            score += 0.19
+        elif len(found_mit) >= 1:
+            score += (len(found_mit) / 3) * 0.19
 
-    # Customer status update
-    status_kws = scenario["status_keywords"]
-    found_status = [kw for kw in status_kws if kw in r]
-    if len(found_status) >= 4:
-        score += 0.19
-        parts.append(f"✅ Status update included ({len(found_status)} signals)")
-    elif len(found_status) >= 2:
-        partial = round((len(found_status) / 4) * 0.19, 3)
-        score += partial
-        parts.append(f"⚠️ Partial status update ({len(found_status)}/4 signals)")
-    else:
-        parts.append("❌ Status update missing or too vague")
+        status_kws = scenario.get("status_keywords", [])
+        found_status = [kw for kw in status_kws if str(kw).lower() in r]
+        if len(found_status) >= 4:
+            score += 0.19
+        elif len(found_status) >= 2:
+            score += (len(found_status) / 4) * 0.19
 
-    return round(min(score, 0.39), 2), " | ".join(parts)
-
+        return clamp_score(min(score, 0.39)), " | ".join(parts)
+    except Exception as e:
+        return clamp_score(0.01), "Grader fallback triggered."
 
 # ──────────────────────────────────────────────────────────────────────────────
 #  Grader registry
