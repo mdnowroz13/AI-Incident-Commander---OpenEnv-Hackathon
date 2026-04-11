@@ -140,12 +140,14 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
             )
 
         if obs.done:
-            # The hackathon requires final cumulative score to be strictly inside (0, 1)
-            target_cumulative = min(max(self._total_reward, 0.01), 0.99)
-            adjustment = target_cumulative - self._total_reward
+            # Ironclad bounds: strictly between 0.05 and 0.95 to survive all float rounding
+            current_total = round(self._total_reward, 2)
+            target = min(max(current_total, 0.05), 0.95)
+            
+            adjustment = target - current_total
             if adjustment != 0.0:
-                obs.reward = (obs.reward or 0.0) + adjustment
-                self._total_reward = target_cumulative
+                obs.reward = round((obs.reward or 0.0) + adjustment, 2)
+                self._total_reward = target
 
         return obs
 
