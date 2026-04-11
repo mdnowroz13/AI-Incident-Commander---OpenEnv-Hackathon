@@ -149,10 +149,14 @@ def grade_hard_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
     # Affected services
     affected = scenario["affected_services"]
     found = [svc for svc in affected if svc.lower() in r]
-    svc_score = round((len(found) / len(affected)) * 0.19, 3)
+    
+    svc_score = 0.0
+    if len(affected) > 0:
+        svc_score = round((len(found) / len(affected)) * 0.19, 3)
+        
     score += svc_score
     parts.append(
-        f"{'✅' if len(found) == len(affected) else '⚠️'} "
+        f"{'✅' if len(found) == len(affected) and len(affected) > 0 else '⚠️'} "
         f"Affected: {len(found)}/{len(affected)} "
         f"({', '.join(found) if found else 'none'})"
     )

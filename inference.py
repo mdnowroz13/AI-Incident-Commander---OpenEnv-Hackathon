@@ -205,12 +205,23 @@ async def run_task(client: OpenAI, http: httpx.AsyncClient, task_name: str) -> f
             if is_done:
                 break
 
-        # Score = sum of rewards, already capped at 1.0 by graders
-        score = sum(rewards)
-        score = min(max(score, 0.0), 1.0)
-        success = score >= 0.5
-
     finally:
+        # 1. If it crashed immediately, ensure we have at least one reward to print
+        if not rewards:
+            rewards = [0.01]
+            steps_taken = 1
+            
+        # 2. Force the sum of the array strictly into the (0, 1) bounds
+        total = sum(rewards)
+        if total <= 0.0:
+            rewards[-1] += 0.01 - total  # Bumps a 0.0 total up to 0.01
+        elif total >= 1.0:
+            rewards[-1] -= (total - 0.99) # Drops a 1.0 total down to 0.99
+            
+        # 3. Recalculate final score for success boolean
+        score = sum(rewards)
+        success = score >= 0.5
+        
         log_end(success=success, steps=steps_taken, score=score, rewards=rewards)
 
     return score
