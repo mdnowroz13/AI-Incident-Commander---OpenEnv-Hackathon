@@ -113,11 +113,11 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
         self._step_count += 1
 
         if action.action_type == "investigate":
-            return self._handle_investigate(action)
+            obs = self._handle_investigate(action)
         elif action.action_type == "diagnose":
-            return self._handle_diagnose(action)
+            obs = self._handle_diagnose(action)
         elif action.action_type == "respond":
-            return self._handle_respond(action)
+            obs = self._handle_respond(action)
         else:
             # Unknown action — penalize and continue
             self._history.append({
@@ -128,7 +128,7 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
             })
             if self._step_count >= self._task_config["max_steps"]:
                 self._done = True
-            return IncidentObservation(
+            obs = IncidentObservation(
                 echoed_message=f"Unknown action type '{action.action_type}'. Use: investigate, diagnose, or respond.",
                 system_status=self._scenario["system_status"],
                 task_name=self._task_config["name"],
@@ -138,6 +138,16 @@ class IncidentCommanderEnv(Environment[IncidentAction, IncidentObservation, Inci
                 done=self._done,
                 reward=0.0,
             )
+
+        if obs.done:
+            # The hackathon requires final cumulative score to be strictly inside (0, 1)
+            target_cumulative = min(max(self._total_reward, 0.01), 0.99)
+            adjustment = target_cumulative - self._total_reward
+            if adjustment != 0.0:
+                obs.reward = (obs.reward or 0.0) + adjustment
+                self._total_reward = target_cumulative
+
+        return obs
 
     # ──────────────────────────────────────────────────────────────────────
     #  Action handlers
