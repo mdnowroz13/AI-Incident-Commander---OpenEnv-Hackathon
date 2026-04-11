@@ -76,7 +76,7 @@ def grade_easy_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
     r = response.lower()
 
     if _mentions_as_cause(correct, response):
-        return 0.85, f"✅ Correct! Identified '{correct}' as the crashed service."
+        return 0.84, f"✅ Correct! Identified '{correct}' as the crashed service."
 
     # Partial: right domain (e.g. "user" for "user-service")
     domain = correct.split("-")[0]
@@ -86,7 +86,7 @@ def grade_easy_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
             f"but didn't use exact name '{correct}'."
         )
 
-    return 0.0, f"❌ Incorrect. The crashed service was '{correct}'."
+    return 0.01, f"❌ Incorrect. The crashed service was '{correct}'."
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -99,7 +99,7 @@ def grade_medium_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
     0.40 → root cause reason (keyword match)
     Max: 0.85
     """
-    score = 0.0
+    score = 0.01
     parts = []
     r = response.lower()
 
@@ -108,7 +108,7 @@ def grade_medium_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
 
     # Root cause service
     if _mentions_as_cause(root_svc, response):
-        score += 0.45
+        score += 0.44
         parts.append(f"✅ Root cause service: '{root_svc}'")
     else:
         parts.append(f"❌ Root cause service missing (expected '{root_svc}')")
@@ -116,7 +116,7 @@ def grade_medium_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
     # Root cause reason
     matched_kw = [kw for kw in keywords if kw in r]
     if matched_kw:
-        score += 0.40
+        score += 0.39
         parts.append(f"✅ Reason identified: '{matched_kw[0]}'")
     else:
         parts.append(f"❌ Reason missing (expected one of: {keywords})")
@@ -134,14 +134,14 @@ def grade_hard_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
     0.20 → affected services (proportional: found/total × 0.20)
     Max: 0.45
     """
-    score = 0.0
+    score = 0.01
     parts = []
     r = response.lower()
 
     # Root cause
     root_svc = scenario["root_cause_service"]
     if _mentions_as_cause(root_svc, response):
-        score += 0.25
+        score += 0.24
         parts.append(f"✅ Root cause: '{root_svc}'")
     else:
         parts.append(f"❌ Root cause missing: '{root_svc}'")
@@ -149,7 +149,7 @@ def grade_hard_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
     # Affected services
     affected = scenario["affected_services"]
     found = [svc for svc in affected if svc.lower() in r]
-    svc_score = round((len(found) / len(affected)) * 0.20, 3)
+    svc_score = round((len(found) / len(affected)) * 0.19, 3)
     score += svc_score
     parts.append(
         f"{'✅' if len(found) == len(affected) else '⚠️'} "
@@ -157,7 +157,7 @@ def grade_hard_diagnosis(response: str, scenario: dict) -> Tuple[float, str]:
         f"({', '.join(found) if found else 'none'})"
     )
 
-    return round(min(score, 0.45), 2), " | ".join(parts)
+    return round(min(score, 0.44), 2), " | ".join(parts)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -170,7 +170,7 @@ def grade_hard_response(response: str, scenario: dict) -> Tuple[float, str]:
     0.20 → customer status update (≥4 status keywords)
     Max: 0.40
     """
-    score = 0.0
+    score = 0.01
     parts = []
     r = response.lower()
 
@@ -178,10 +178,10 @@ def grade_hard_response(response: str, scenario: dict) -> Tuple[float, str]:
     mit_kws = scenario["mitigation_keywords"]
     found_mit = [kw for kw in mit_kws if kw in r]
     if len(found_mit) >= 3:
-        score += 0.20
+        score += 0.19
         parts.append(f"✅ Mitigation steps present ({len(found_mit)} keywords)")
     elif len(found_mit) >= 1:
-        partial = round((len(found_mit) / 3) * 0.20, 3)
+        partial = round((len(found_mit) / 3) * 0.19, 3)
         score += partial
         parts.append(f"⚠️ Partial mitigation ({len(found_mit)}/3 keywords)")
     else:
@@ -191,16 +191,16 @@ def grade_hard_response(response: str, scenario: dict) -> Tuple[float, str]:
     status_kws = scenario["status_keywords"]
     found_status = [kw for kw in status_kws if kw in r]
     if len(found_status) >= 4:
-        score += 0.20
+        score += 0.19
         parts.append(f"✅ Status update included ({len(found_status)} signals)")
     elif len(found_status) >= 2:
-        partial = round((len(found_status) / 4) * 0.20, 3)
+        partial = round((len(found_status) / 4) * 0.19, 3)
         score += partial
         parts.append(f"⚠️ Partial status update ({len(found_status)}/4 signals)")
     else:
         parts.append("❌ Status update missing or too vague")
 
-    return round(min(score, 0.40), 2), " | ".join(parts)
+    return round(min(score, 0.39), 2), " | ".join(parts)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
