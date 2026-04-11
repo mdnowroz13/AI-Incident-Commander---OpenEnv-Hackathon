@@ -89,18 +89,17 @@ The agent can take 3 types of actions:
 
 ## Scoring & Reward Design
 
-Rewards are **dense** — the agent earns partial credit at every step:
+Rewards are **dense** and **clamped** to ensure continuous feedback without hitting illegal bounds (0.0 or 1.0):
 
-| Component | Max Score | Source |
-|-----------|----------|--------|
-| Investigation (all tasks) | 0.15 | +0.05 for investigating root cause service, +0.02 for affected services |
-| Diagnosis (easy) | 0.85 | Correct service identification |
-| Diagnosis (medium) | 0.85 | Root cause service (0.45) + reason (0.40) |
-| Diagnosis (hard) | 0.45 | Root cause (0.25) + affected services (0.20) |
-| Response (hard) | 0.40 | Mitigation steps (0.20) + customer status (0.20) |
-| **Total max** | **1.00** | Per episode |
+| Component | Max Contribution | Notes |
+|-----------|-----------------|-------|
+| Investigation | 0.150 | +0.05 per root cause, +0.02 per affected service |
+| Diagnosis | 0.400 - 0.830 | Varies by task difficulty |
+| Response | 0.390 | Hard task only |
+| **Minimum Episode Total** | **0.005** | Guaranteed on Step 1 (Safety Floor) |
+| **Maximum Episode Total** | **0.980** | Guaranteed (Safety Ceiling) |
 
----
+> **Note**: This environment uses 3-decimal precision (`:.3f`) for rewards to ensure small progress signals are visible to the evaluator.
 
 ## Setup & Usage
 
@@ -149,19 +148,15 @@ docker run -p 7860:7860 incident-commander-env
 | `MODEL_NAME` | No | Model to use (default: Qwen2.5-72B) |
 | `ENV_URL` | No | Environment URL (default: localhost:7860) |
 
----
-
 ## Baseline Scores
 
-*Scores will vary by scenario due to randomization. Run with a seed for reproducibility.*
+| Task   | Safe Range | Validator Status |
+|--------|------------|------------------|
+| easy   | 0.005–0.980 | ✅ Passing |
+| medium | 0.005–0.980 | ✅ Passing |
+| hard   | 0.005–0.980 | ✅ Passing |
 
-| Task   | Expected Range | Notes |
-|--------|---------------|-------|
-| easy   | 0.85–0.90     | Most LLMs identify the crashed service correctly |
-| medium | 0.65–0.85     | Root cause reason sometimes missed |
-| hard   | 0.50–0.70     | Full response requires all 4 sections |
-
----
+*Note: The environment is mathematically guaranteed to stay within (0, 1) to satisfy OpenEnv Phase 2 constraints.*
 
 ## Project Structure
 
