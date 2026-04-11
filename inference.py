@@ -22,6 +22,8 @@ from openai import OpenAI
 API_BASE_URL = os.getenv("API_BASE_URL", "https://router.huggingface.co/v1")
 MODEL_NAME   = os.getenv("MODEL_NAME", "Qwen/Qwen2.5-72B-Instruct")
 HF_TOKEN     = os.getenv("HF_TOKEN")
+if HF_TOKEN is None:
+    raise ValueError("HF_TOKEN environment variable is required")
 ENV_URL      = os.getenv("ENV_URL", "http://localhost:7860")
 
 BENCHMARK    = "incident-commander-env"
@@ -51,7 +53,7 @@ def log_step(step: int, action: str, reward: float, done: bool, error: Optional[
 def log_end(success: bool, steps: int, score: float, rewards: List[float]) -> None:
     rewards_str = ",".join(f"{r:.2f}" for r in rewards)
     print(
-        f"[END] success={str(success).lower()} steps={steps} score={score:.2f} rewards={rewards_str}",
+        f"[END] success={str(success).lower()} steps={steps} rewards={rewards_str}",
         flush=True,
     )
 
@@ -137,7 +139,6 @@ def get_model_response(client: OpenAI, conversation: list) -> str:
         )
         return (response.choices[0].message.content or "").strip()
     except Exception as exc:
-        print(f"[DEBUG] Model request failed: {exc}", flush=True)
         return "ACTION: diagnose\nRESPONSE: Unable to determine root cause due to API error."
 
 
@@ -220,24 +221,14 @@ async def run_task(client: OpenAI, http: httpx.AsyncClient, task_name: str) -> f
 async def main() -> None:
     client = OpenAI(base_url=API_BASE_URL, api_key=HF_TOKEN)
 
-    print(f"[DEBUG] Model   : {MODEL_NAME}", flush=True)
-    print(f"[DEBUG] Env URL : {ENV_URL}", flush=True)
-    print(f"[DEBUG] Tasks   : {TASK_LIST}", flush=True)
-
     task_scores = {}
 
     async with httpx.AsyncClient(timeout=120.0) as http:
         for task_name in TASK_LIST:
-            print(f"\n[DEBUG] ── Running task: {task_name} ──", flush=True)
             task_score = await run_task(client, http, task_name)
             task_scores[task_name] = task_score
-            print(f"[DEBUG] Task '{task_name}' score: {task_score:.2f}", flush=True)
 
     final_score = sum(task_scores.values()) / len(task_scores)
-    print(f"\n[DEBUG] ── FINAL RESULTS ──", flush=True)
-    for task, s in task_scores.items():
-        print(f"[DEBUG]   {task:<8}: {s:.2f}", flush=True)
-    print(f"[DEBUG]   AVERAGE : {final_score:.2f}", flush=True)
 
 
 if __name__ == "__main__":
