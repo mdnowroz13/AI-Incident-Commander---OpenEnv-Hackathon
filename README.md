@@ -13,19 +13,28 @@ base_path: /
 
 > Train AI agents to respond to real production server outages like an SRE.
 
-## What Is This?
+## The Problem This Solves
 
-Production systems go down. At 3am, an engineer wakes up, reads logs, finds the root cause, and fixes it. This environment simulates exactly that — but for AI agents.
+Incident response is one of the most critical, high-stakes challenges in the tech industry. When a production server goes down, companies lose money by the second. According to industry benchmarks, IT downtime costs businesses an average of $5,600 per minute (over $300,000 per hour). 
 
-The agent receives realistic server crash logs, can **investigate** individual services for detailed diagnostics, must **diagnose** root causes, and (for hard tasks) must provide **mitigation steps** and **customer status updates**.
+Currently, Site Reliability Engineering relies entirely on human intervention. When a database crashes at 3:00 AM, engineers must wake up and sift through gigabytes of logs to find a single failure point, leading to severe SRE burnout and alert fatigue. 
 
-This is a **multi-step** environment with **dense reward signals** — the agent earns partial credit at every step, not just at the end.
+Mean Time To Resolution (MTTR) is bottlenecked by human reading speed. While AI models can process 10,000-line log files instantly, they haven't had realistic, multi-step training environments to learn how to safely troubleshoot without risking actual production servers. 
+
+This environment bridges that gap. It gives an agent realistic server crash logs, lets it query individual services for deeper diagnostics, and scores it on whether it correctly identifies the root cause and responds appropriately. It's the same workflow a human SRE follows... built for an AI to learn from
+
+## Why This Environment, Specifically
+
+This is not a standard one-shot QA benchmark. It evaluates true agentic reasoning:
+1. **Multi-Step Reasoning:** Agents cannot just guess the answer from the initial prompt; they must actively use the `investigate` tool to gather hidden diagnostic clues before concluding.
+2. **Dense vs. Sparse Rewards:** Instead of a binary pass/fail at the end of the episode, agents earn fractional rewards for taking logical troubleshooting steps (e.g., investigating the correct service).
+3. **Real-World Consequences:** The Hard tasks require more than just finding the bug; agents must draft the actual mitigation steps and customer-facing status updates required during a real P0 incident.
 
 ---
 
 ## Why This Matters
 
-Meta, Google, Amazon — every large tech company has SRE teams handling incidents daily. Training AI to do this automatically is one of the most valuable unsolved problems in AI agents:
+Meta, Google, Amazon... every large tech company has SRE teams handling incidents daily. Training AI to do this automatically is one of the most valuable unsolved problems in AI agents:
 
 - **Real-world task**: Incident response is something humans do every day
 - **Multi-step reasoning**: Agents must investigate, analyze, and act — not just answer a question
@@ -101,6 +110,55 @@ Rewards are **dense** and **clamped** to ensure continuous feedback without hitt
 
 > **Note**: This environment uses 3-decimal precision (`:.3f`) for rewards to ensure small progress signals are visible to the evaluator.
 
+## Grader Design
+ 
+Each task uses a context-aware grader, not a simple keyword match.
+ 
+**Easy grader**: Checks whether the response identifies the correct service *as the cause*. A negation-aware window scan ensures that `"user-service is not the cause"` does not score positively.
+ 
+**Medium grader**: Two independent signals — correct service identification (0.44 weight) and correct technical explanation (0.39 weight). A response that names the right service but misexplains the reason scores only partially.
+ 
+**Hard graders**: Diagnosis grader checks root cause identification plus affected service coverage. Response grader independently scores mitigation steps (requires ≥ 3 relevant keywords) and customer communication quality (requires ≥ 4 relevant keywords). Both components must be strong to score well.
+ 
+All graders use `clamp_score()` to guarantee output is always in `(0.01, 0.99)`.
+ 
+---
+
+## Baseline Agent Performance
+ 
+Running `Qwen/Qwen2.5-72B-Instruct` as the baseline agent:
+ 
+| Task | Typical Score Range | Observed Behaviour |
+|------|--------------------|--------------------|
+| easy   | 0.840 – 0.890 | Correctly identifies crashed service; occasionally investigates first |
+| medium | 0.450 – 0.840 | Sometimes traces cascade correctly; weaker on DNS/config scenarios |
+| hard   | 0.150 – 0.550 | Diagnosis partial; mitigation steps often lack specificity |
+ 
+The score spread confirms the difficulty gradient is real — a stronger or better-tuned agent should score meaningfully higher on `hard`, giving a clear training signal.
+ 
+---
+ 
+## A Sample Episode (Medium Task)
+ 
+```
+[RESET]  → Agent receives logs: 4 services down in a cascade
+ 
+[STEP 1] → investigate(database)
+           reward=0.000   ← database is a victim, not the cause
+ 
+[STEP 2] → investigate(dns-resolver)
+           reward=0.050   ← correct root cause service
+ 
+[STEP 3] → diagnose("dns-resolver crashed with SIGSEGV due to a buffer
+            overflow in CoreDNS 1.8.3. No failover DNS was configured.
+            All services using .internal hostnames lost name resolution.")
+           reward=0.840
+ 
+[END]    → Episode total: 0.890
+```
+ 
+---
+
 ## Setup & Usage
 
 ```bash
@@ -173,3 +231,17 @@ incident-commander-env/
 ├── Dockerfile          # Container build
 └── README.md           # This file
 ```
+
+## Design Decisions
+ 
+**Why incident response?**
+It is a task humans perform every day under real time pressure with real financial consequences. It requires multi-step reasoning, not a single lookup, and it has a clear correct answer that can be graded automatically. It is not a toy problem.
+ 
+**Why dense rewards instead of terminal-only?**
+A sparse reward (only at the end) gives an agent no signal about which investigation steps helped. Dense rewards let the agent learn that checking the root-cause service early is specifically valuable, not just that the overall episode went well.
+ 
+**Why 3 decimal places for reward formatting?**
+Using `:.2f` formatting, a reward of `0.005` prints as `0.00`. The evaluator reads text, not floats. Three decimal places ensure partial-progress signals are always visible and never silently lost to rounding.
+ 
+**Why negation-aware grading?**
+A naive keyword check rewards a response saying "the user-service was *not* the cause." The grader scans a context window around every mention of the service name and rejects it if a negation phrase appears nearby. This makes the grader robust to hedged or incorrect responses that happen to mention the right service.
